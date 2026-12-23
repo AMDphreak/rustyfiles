@@ -212,7 +212,7 @@ pub struct Group {
     pub items: Vec<usize>,
 }
 
-fn group_key(t: &Toast) -> String {
+pub fn group_key(t: &Toast) -> String {
     if t.app_id.trim().is_empty() { t.app.trim().to_lowercase() } else { t.app_id.trim().to_lowercase() }
 }
 
