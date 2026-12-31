@@ -1593,6 +1593,20 @@
         "https://raw.githubusercontent.com/Tcpzox/rustylens/v0.1.1/assets/screenshot-live-appearance.png",
         "https://raw.githubusercontent.com/Tcpzox/rustylens/v0.1.1/assets/screenshot-locked.png"
       ]
+    },
+    {
+      "id": "mic-meter",
+      "name": "MicMeter",
+      "version": "0.1.0",
+      "license": "MIT",
+      "by": "community",
+      "author": "Desktop-Tooling",
+      "experimental": true,
+      "source": "https://github.com/Desktop-Tooling/mic-meter",
+      "icon": "https://raw.githubusercontent.com/Desktop-Tooling/mic-meter/main/assets/icons/mic-meter-mark.svg",
+      "summary": "Live microphone and virtual audio cable SPL monitor with a tray popup and click-through move-mode overlay",
+      "description": "Shows every active microphone and virtual audio cable as fixed-size glowing cards with smoothed attack/decay voice activity so you can diagnose routing and cable wiring at a glance. Includes a click-through floating overlay whose bounding box lights up when holding the move-mode key combination.",
+      "usage": "Run MicMeter from the system tray or the Control Centre microphone levels card. Hold Ctrl+Alt to light up the overlay bounding box and drag to reposition."
     }
   ]
 }

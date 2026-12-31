@@ -36,6 +36,20 @@ pub const ROW_GAP: f32 = 8.0;
 pub const CARD_INNER: f32 = WIDTH - 2.0 * PAD - CARD_HORIZONTAL_PADDING;
 /// The line that says who is using the microphone or the camera.
 pub const IN_USE_H: f32 = 20.0;
+/// Live microphone SPL meter zone under the sound card: header, padding, and fixed-size device cards.
+pub const MIC_METER_PAD: f32 = 10.0;
+pub const MIC_METER_HEAD_H: f32 = 22.0;
+pub const MIC_METER_CARD_H: f32 = 46.0;
+pub const MIC_METER_CARD_GAP: f32 = 6.0;
+pub const MIC_METER_MAX_VISIBLE: usize = 3;
+
+pub fn mic_meters_height(count: usize) -> f32 {
+    if count == 0 {
+        return 0.0;
+    }
+    let shown = count.min(MIC_METER_MAX_VISIBLE);
+    2.0 * MIC_METER_PAD + MIC_METER_HEAD_H + MIC_METER_CARD_GAP + shown as f32 * MIC_METER_CARD_H + shown.saturating_sub(1) as f32 * MIC_METER_CARD_GAP
+}
 /// A detail (the outputs, a tile's list) is one card: this padding round it, a head (its name, and a radio's switch), rows.
 pub const DETAIL_PAD: f32 = 8.0;
 pub const DETAIL_HEAD_H: f32 = 32.0;
@@ -149,6 +163,8 @@ pub struct Shown {
     pub media: bool,
     /// A sound device exists, an output or a microphone: the one sound card (they share its row: [`Swap`]).
     pub sound: bool,
+    /// Number of active capture endpoints shown in the live microphone SPL zone under the sound card.
+    pub mic_meters: usize,
     /// How many displays answer: they share the one brightness card's row (0: no card).
     pub brightness: usize,
     /// What is opened out, and how many rows it has; `None` while nothing is.
@@ -169,6 +185,8 @@ pub enum Section {
     Detail(Detail, f32),
     /// The speaker and the microphone, in one row.
     Sound,
+    /// Live microphone and virtual audio cable SPL cards under the sound card.
+    MicMeters(usize),
     /// The brightness card: how many displays share its row.
     Brightness(usize),
     /// The quick buttons and the panel's own three, in one row.
@@ -236,6 +254,7 @@ fn base(s: &Shown) -> Vec<Section> {
         (s.tiles > 0).then(|| Section::Tiles(s.tiles.div_ceil(2))),
         s.media.then_some(Section::Media),
         s.sound.then_some(Section::Sound),
+        (s.mic_meters > 0).then(|| Section::MicMeters(s.mic_meters)),
         (s.brightness > 0).then_some(Section::Brightness(s.brightness)),
     ]
     .into_iter()
@@ -293,6 +312,7 @@ pub fn section_height(s: &Section) -> f32 {
         Section::Media => MEDIA_H,
         Section::Detail(_, h) => *h,
         Section::Sound => SOUND_H,
+        Section::MicMeters(n) => mic_meters_height(*n),
         Section::Brightness(_) => BRIGHTNESS_H,
         Section::Bottom => BOTTOM_H,
     }
@@ -722,7 +742,7 @@ impl Quick {
 
 /// The parts of the panel that can be hidden (Settings > Dock), by their names in the settings' list. The quick buttons are hidden
 /// one by one with [`Quick::key`], or all at once with "quick".
-pub const PARTS: [&str; 10] = ["wifi", "bluetooth", "network", "battery", "quick", "inuse", "media", "sound", "mic", "brightness"];
+pub const PARTS: [&str; 11] = ["wifi", "bluetooth", "network", "battery", "quick", "inuse", "media", "sound", "mic", "mic_meters", "brightness"];
 
 pub fn part_name(key: &str, w: Words) -> &'static str {
     (w.tr)(match key {
@@ -736,6 +756,7 @@ pub fn part_name(key: &str, w: Words) -> &'static str {
         "media" => "Şimdi çalıyor",
         "sound" => "Ses",
         "mic" => "Mikrofon",
+        "mic_meters" => "Mikrofon düzeyleri",
         _ => "Parlaklık",
     })
 }
@@ -1723,6 +1744,17 @@ mod tests {
         assert_eq!(l.area.unwrap().covered, vec![Section::Media, Section::Sound, Section::Brightness(4)]);
         assert_eq!(l.after, vec![Section::Bottom]);
         assert!(Detail::Outputs.upwards() && Detail::Inputs.upwards() && !Detail::Wifi.upwards() && !Detail::Bluetooth.upwards() && !Detail::Network.upwards());
+    }
+
+    #[test]
+    fn mic_meters_sit_below_sound_with_fixed_size_height_cap() {
+        let with_mics = Shown { sound: true, mic_meters: 2, brightness: 1, ..Default::default() };
+        assert_eq!(sections(&with_mics), vec![Section::Sound, Section::MicMeters(2), Section::Brightness(1), Section::Bottom]);
+        assert_eq!(section_height(&Section::MicMeters(0)), 0.0);
+        assert!(section_height(&Section::MicMeters(2)) > section_height(&Section::MicMeters(1)));
+        assert_eq!(section_height(&Section::MicMeters(5)), section_height(&Section::MicMeters(MIC_METER_MAX_VISIBLE)));
+        assert!(PARTS.contains(&"mic_meters"));
+        assert_eq!(part_name("mic_meters", EN), "Microphone levels");
     }
 
     #[test]

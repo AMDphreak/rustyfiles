@@ -73,6 +73,7 @@ use rf_win::sysstatus::bluetooth::{self, BluetoothSnapshot};
 use rf_win::sysstatus::btaudio;
 use rf_win::sysstatus::brightness::{self, BrightnessSnapshot};
 use rf_win::sysstatus::media::{self, Artwork, Media, MediaSnapshot, Transport};
+use rf_win::sysstatus::mic_meter::{self, MicMeterSnapshot, MicMeterStream};
 use rf_win::sysstatus::inuse::{self, InUse};
 use rf_win::sysstatus::network::{self, Link};
 use rf_win::sysstatus::power::{self, BatterySnapshot};
@@ -179,6 +180,7 @@ type RowClick = Rc<dyn Fn(&mut CcView, &mut Window, &mut Context<CcView>)>;
 enum Ev {
     Media(MediaSnapshot),
     Mic(audio::AudioSnapshot),
+    MicMeters(MicMeterSnapshot),
     /// The output devices and the programs that play on them, with their levels (read while the mixer is out).
     Mixer(Vec<MixerDevice>),
     /// What was read off the interface's thread: who uses the microphone and the camera.
@@ -195,6 +197,7 @@ enum Ev {
 struct Live {
     media: Media,
     _mic: Subscription,
+    mic_meter: Option<MicMeterStream>,
     wifi: wifi::Wifi,
     bluetooth: bluetooth::Bluetooth,
     _toggles: Subscription,
@@ -254,6 +257,10 @@ pub struct CcView {
     media_gone: Option<Task<()>>,
     /// The default input device (the microphone), as the sound card's snapshot is the default output's.
     mic: Option<audio::AudioSnapshot>,
+    /// Live SPL meter readings for all active capture devices (shown under the sound card).
+    mic_meters: Option<MicMeterSnapshot>,
+    /// Active shared-mode capture wakes idle virtual audio cables; false uses passive peak metering.
+    mic_meter_active_probe: bool,
     in_use: InUse,
     /// Windows' dark mode, power mode, Night light, Do not disturb and Airplane mode as last read.
     dark: bool,
@@ -388,6 +395,8 @@ impl CcView {
             media_fresh: false,
             media_gone: None,
             mic: None,
+            mic_meters: None,
+            mic_meter_active_probe: true,
             in_use: InUse::default(),
             dark: false,
             power: None,
@@ -566,6 +575,7 @@ impl CcView {
             tiles,
             media: self.media.as_ref().is_some_and(|m| m.session.is_some()) && !hidden("media", cx),
             sound: !self.sound_sides(cx).is_empty(),
+            mic_meters: if hidden("mic_meters", cx) { 0 } else { self.mic_meters.as_ref().map_or(0, |m| m.devices.len()) },
             brightness: if hidden("brightness", cx) { 0 } else { self.brightness.iter().filter(|b| b.available).count() },
             // (the mixer's rows are the devices' sections, heads included)
             // (and the password's two rows in Wi-Fi's, while one is asked for)
@@ -1029,7 +1039,7 @@ impl CcView {
         let mic = audio::subscribe_input(move |s| {
             let _ = t_mic.unbounded_send(Ev::Mic(s.clone()));
         });
-        let (t_media, t_wifi, t_bt, t_toggles, t_bat, t_br) = (tx.clone(), tx.clone(), tx.clone(), tx.clone(), tx.clone(), tx);
+        let (t_media, t_wifi, t_bt, t_toggles, t_bat, t_br) = (tx.clone(), tx.clone(), tx.clone(), tx.clone(), tx.clone(), tx.clone());
         let wifi = wifi::subscribe(move |s| {
             let _ = t_wifi.unbounded_send(Ev::Wifi(s.clone()));
         });
@@ -1054,7 +1064,13 @@ impl CcView {
         let brightness = brightness::open_all(external, move |list| {
             let _ = t_br.unbounded_send(Ev::Brightness(list.to_vec()));
         });
-        self.live = Some(Live { media, _mic: mic, wifi, bluetooth, _toggles: toggles_sub, _battery: battery, brightness });
+        let mic_meter = (!hidden("mic_meters", cx)).then(|| {
+            let t_mm = tx.clone();
+            MicMeterStream::start(self.mic_meter_active_probe, move |snap| {
+                let _ = t_mm.unbounded_send(Ev::MicMeters(snap.clone()));
+            })
+        });
+        self.live = Some(Live { media, _mic: mic, mic_meter, wifi, bluetooth, _toggles: toggles_sub, _battery: battery, brightness });
         network::refresh();
         let events = cx.spawn(async move |this, cx| {
             while let Some(ev) = rx.next().await {
@@ -1153,6 +1169,9 @@ impl CcView {
                     self.mic_drag = None;
                 }
                 self.mic = Some(m);
+            }
+            Ev::MicMeters(mm) => {
+                self.mic_meters = Some(mm);
             }
             Ev::Mixer(mixer) => {
                 // (a level being dragged is not taken back by an older reading)
@@ -1954,6 +1973,142 @@ impl CcView {
         )
     }
 
+    /// Dedicated sound-center zone showing every active microphone and virtual audio cable as a fixed-size rectangle card.
+    /// Left mic icon and card frame/tint glow smoothly with voice activity and intensity (smoothed via attack/decay in `rf_win::sysstatus::mic_meter`).
+    fn render_mic_meters(&self, look: &Look, _words: Words, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let snap = self.mic_meters.as_ref()?;
+        if snap.devices.is_empty() {
+            return None;
+        }
+        let secondary = look.pal.text_secondary().hsla();
+        let active_probe = self.mic_meter_active_probe;
+        let probe_tip = if active_probe { t!("Aktif örnekleme") } else { t!("Pasif ölçüm") };
+        let probe_stop = self.stop("cc-mm-probe", 0, cx);
+        let probe_btn = self
+            .round_button("cc-mm-probe", if active_probe { L::Zap } else { L::Activity }, 22.0, active_probe, look, (Some(&probe_stop), Some(probe_tip)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.mic_meter_active_probe = !this.mic_meter_active_probe;
+                if let Some(live) = &this.live
+                    && let Some(mm) = &live.mic_meter
+                {
+                    mm.set_active_probe(this.mic_meter_active_probe);
+                }
+                cx.notify();
+            }));
+
+        let external_exe = crate::addons::program("mic-meter");
+        let launch_btn = external_exe.map(|exe| {
+            let stop = self.stop("cc-mm-launch", 0, cx);
+            self.round_button("cc-mm-launch", L::ExternalLink, 22.0, false, look, (Some(&stop), Some(t!("MicMeter'ı aç"))))
+                .on_click(move |_, _, cx| {
+                    let p = exe.clone();
+                    std::thread::spawn(move || {
+                        let _ = std::process::Command::new(p).spawn();
+                    });
+                    cx.defer(|cx| super::panel::close(CloseCause::Chosen, cx));
+                })
+        });
+
+        let head = h_flex()
+            .h(px(cc_model::MIC_METER_HEAD_H))
+            .flex_shrink_0()
+            .items_center()
+            .justify_between()
+            .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(secondary).child(t!("Mikrofon düzeyleri")))
+            .child(h_flex().gap(px(4.)).items_center().child(probe_btn).children(launch_btn));
+
+        let glow_rgb = Hsla::from(gpui::rgb(0x10B981));
+        let mut cards = Vec::with_capacity(snap.devices.len());
+        for (i, dev) in snap.devices.iter().enumerate() {
+            let intensity = if dev.muted { 0.0 } else { dev.intensity.clamp(0.0, 1.0) };
+            let glow_bg = glow_rgb.opacity(intensity * 0.22);
+            let card_border = if intensity > 0.02 {
+                glow_rgb.opacity((intensity * 0.85).clamp(0.18, 0.90))
+            } else {
+                look.theme.border.opacity(0.45)
+            };
+            let badge_bg = if dev.muted {
+                look.pal.hover_fill().hsla()
+            } else if intensity > 0.02 {
+                glow_rgb.opacity((0.18 + intensity * 0.62).clamp(0.18, 0.85))
+            } else {
+                look.pal.hover_fill().hsla()
+            };
+            let mic_color = if dev.muted {
+                secondary
+            } else if intensity > 0.35 {
+                Hsla::from(gpui::rgb(0xFFFFFF))
+            } else {
+                look.pal.text().hsla()
+            };
+            let subtitle = mic_meter::channel_count_label(dev.channels, dev.sample_rate, t!("kanal"));
+            let right_label = if dev.muted {
+                t!("Sessiz").to_string()
+            } else if dev.active {
+                format!("{:.0} dB", dev.db_fs)
+            } else {
+                t!("Sinyal yok").to_string()
+            };
+            let id = dev.id.clone();
+            let clickable = !dev.default;
+            let row = h_flex()
+                .id(("cc-mm-card", i))
+                .w_full()
+                .h(px(cc_model::MIC_METER_CARD_H))
+                .flex_shrink_0()
+                .px(px(8.))
+                .gap(px(9.))
+                .items_center()
+                .rounded(px(9.))
+                .border_1()
+                .border_color(card_border)
+                .bg(if intensity > 0.02 { glow_bg } else { look.pal.hover_fill().hsla().opacity(0.55) })
+                .when(clickable, |d| d.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| this.choose_input(&id, window, cx))))
+                .child(
+                    div()
+                        .size(px(30.))
+                        .flex_shrink_0()
+                        .rounded(px(7.))
+                        .bg(badge_bg)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(Icon::new(if dev.muted { L::MicOff } else { L::Mic }).size(icon::SM).text_color(mic_color)),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(1.))
+                        .child(div().truncate().text_xs().font_weight(FontWeight::SEMIBOLD).child(dev.name.clone()))
+                        .child(
+                            h_flex()
+                                .gap(px(6.))
+                                .items_center()
+                                .text_size(px(10.5))
+                                .text_color(secondary)
+                                .child(div().flex_1().min_w_0().truncate().child(subtitle))
+                                .child(div().flex_shrink_0().text_color(if dev.active { glow_rgb } else { secondary }).child(right_label)),
+                        ),
+                );
+            cards.push(row.into_any_element());
+        }
+
+        let visible = snap.devices.len().min(cc_model::MIC_METER_MAX_VISIBLE);
+        let list_h = visible as f32 * cc_model::MIC_METER_CARD_H + visible.saturating_sub(1) as f32 * cc_model::MIC_METER_CARD_GAP;
+        Some(
+            self.card(look)
+                .flex_shrink_0()
+                .p(px(cc_model::MIC_METER_PAD))
+                .flex()
+                .flex_col()
+                .gap(px(cc_model::MIC_METER_CARD_GAP))
+                .child(head)
+                .child(v_flex().id("cc-mm-list").h(px(list_h)).gap(px(cc_model::MIC_METER_CARD_GAP)).overflow_y_scroll().children(cards))
+                .into_any_element(),
+        )
+    }
+
     /// The line at the top while a program uses the microphone or the camera: which, and who.
     fn render_in_use(&self, look: &Look, words: Words) -> AnyElement {
         let icon = if self.in_use.microphone.is_empty() { L::Camera } else { L::Mic };
@@ -2460,6 +2615,7 @@ impl CcView {
             Section::Tiles(_) => self.render_tiles(look, words, cx),
             Section::Media => self.render_media(look, words, cx).into_iter().collect(),
             Section::Sound => self.render_sound(panel_width, look, words, cx).into_iter().collect(),
+            Section::MicMeters(_) => self.render_mic_meters(look, words, cx).into_iter().collect(),
             Section::Brightness(_) => self.render_brightness(panel_width, look, cx).into_iter().collect(),
             Section::Bottom => vec![self.render_bottom(panel_width, look, words, cx)],
             Section::Detail(..) => Vec::new(),

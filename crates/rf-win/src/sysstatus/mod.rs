@@ -38,6 +38,7 @@ pub mod brightness;
 pub mod btaudio;
 pub mod hyperwatch;
 pub mod media;
+pub mod mic_meter;
 pub mod netspeed;
 pub mod network;
 pub mod inuse;
