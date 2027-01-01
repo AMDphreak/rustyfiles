@@ -3735,6 +3735,9 @@ mod tests {
         for ext in crate::look::viewers::text::EXTENSIONS {
             assert!(super::is_text_like(&entry(ext)), "{ext}");
         }
+        for ext in crate::look::structured::EXTENSIONS {
+            assert!(super::is_text_like(&entry(ext)), "{ext}");
+        }
         for ext in ["exe", "docx", "png", "zip", "mp4"] {
             assert!(!super::is_text_like(&entry(ext)), "{ext}");
         }
