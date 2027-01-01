@@ -48,7 +48,12 @@ pub fn to_markdown(ext: &str, source: &str) -> String {
 
 fn cap(mut s: String) -> String {
     if s.len() > OUT_MAX {
-        s.truncate(OUT_MAX);
+        // A byte cut can land inside a letter and panic (a review of the format preview).
+        let mut n = OUT_MAX;
+        while n > 0 && !s.is_char_boundary(n) {
+            n -= 1;
+        }
+        s.truncate(n);
         s.push_str("\n\n…\n");
     }
     s
@@ -280,7 +285,7 @@ fn parse_kdl_node(p: &mut Scan) -> Result<Option<Node>, String> {
             } else if looks_like_kdl_prop(p) {
                 let _ = parse_kdl_prop(p)?;
             } else if kdl_value_starts(p) {
-                let _ = parse_kdl_value(p)?;
+                let _ = parse_kdl_value(p, 0)?;
             }
             continue;
         }
@@ -294,7 +299,7 @@ fn parse_kdl_node(p: &mut Scan) -> Result<Option<Node>, String> {
         if looks_like_kdl_prop(p) {
             props.push(parse_kdl_prop(p)?);
         } else if kdl_value_starts(p) {
-            args.push(parse_kdl_value(p)?);
+            args.push(parse_kdl_value(p, 0)?);
         } else {
             break;
         }
@@ -362,7 +367,7 @@ fn parse_kdl_prop(p: &mut Scan) -> Result<(String, String), String> {
         return Err(p.err("expected ="));
     }
     skip_kdl_inline(p)?;
-    let v = parse_kdl_value(p)?;
+    let v = parse_kdl_value(p, 0)?;
     Ok((k, v))
 }
 
@@ -478,8 +483,21 @@ fn parse_kdl_multiline(p: &mut Scan, hashes: usize) -> Result<String, String> {
 
 fn dedent_kdl(s: &str) -> String {
     let s = s.strip_prefix('\n').or_else(|| s.strip_prefix("\r\n")).unwrap_or(s);
-    let indent = s.lines().rev().find(|l| !l.trim().is_empty()).map(|l| l.len() - l.trim_start().len()).unwrap_or(0);
-    s.lines().map(|l| if l.len() >= indent { &l[indent..] } else { l.trim_start() }).collect::<Vec<_>>().join("\n")
+    // Indent is counted in characters: a byte count can land inside a letter and panic (a review of the format preview).
+    let indent = s.lines().rev().find(|l| !l.trim().is_empty()).map(|l| l.chars().take_while(|c| *c == ' ' || *c == '\t').count()).unwrap_or(0);
+    s.lines().map(|l| {
+        let mut seen = 0;
+        let mut cut = 0;
+        for (i, c) in l.char_indices() {
+            if seen == indent || (c != ' ' && c != '\t') {
+                cut = i;
+                break;
+            }
+            seen += 1;
+            cut = i + c.len_utf8();
+        }
+        &l[cut..]
+    }).collect::<Vec<_>>().join("\n")
 }
 
 fn kdl_escape(p: &mut Scan) -> Result<char, String> {
@@ -512,7 +530,10 @@ fn kdl_escape(p: &mut Scan) -> Result<char, String> {
     }
 }
 
-fn parse_kdl_value(p: &mut Scan) -> Result<String, String> {
+fn parse_kdl_value(p: &mut Scan, depth: u32) -> Result<String, String> {
+    if depth > DEPTH_MAX {
+        return Err("nested too deeply".into());
+    }
     if p.peek() == Some('(') {
         p.bump();
         let ty = parse_kdl_ident_or_string(p)?;
@@ -521,7 +542,7 @@ fn parse_kdl_value(p: &mut Scan) -> Result<String, String> {
             return Err(p.err("expected )"));
         }
         skip_kdl_inline(p)?;
-        let v = parse_kdl_value(p)?;
+        let v = parse_kdl_value(p, depth + 1)?;
         return Ok(format!("({ty}){v}"));
     }
     if kdl_starts_string(p) {
@@ -839,7 +860,9 @@ fn convert_centrmark_body(body: &str) -> String {
         }
         if let Some(lang_body) = dirs.last().filter(|d| d.raw) {
             if close_fence(t, lang_body.fence) {
-                dirs.pop();
+                if let Some(d) = dirs.pop() {
+                    close_dir(&mut out, quote, &d);
+                }
             } else {
                 emit_prefixed(&mut out, quote, line);
             }
@@ -1095,7 +1118,9 @@ fn inline_centrmark(line: &str) -> String {
                 continue;
             }
         }
-        if chars[i] == '@' && i + 1 < chars.len() && chars[i + 1].is_alphabetic() {
+        // An address such as me@example.com is not a directive: the @ follows a letter (a review of the format preview).
+        let email = i > 0 && (chars[i - 1].is_alphanumeric() || matches!(chars[i - 1], '.' | '_' | '-' | '+'));
+        if !email && chars[i] == '@' && i + 1 < chars.len() && chars[i + 1].is_alphabetic() {
             if let Some((text, n)) = inline_directive(&chars[i..]) {
                 out.push_str(&text);
                 i += n;
@@ -1240,6 +1265,36 @@ mod tests {
         let md = to_markdown("cmk", "::: lang kdl\nnode 1\n:::\n");
         assert!(md.contains("```kdl"), "{md}");
         assert!(md.contains("node 1"), "{md}");
+        assert!(md.matches("```").count() >= 2, "the language island closes: {md}");
+    }
+
+    #[test]
+    fn a_preview_cut_keeps_a_whole_letter() {
+        let mut s = "a".repeat(OUT_MAX - 1);
+        s.push('ğ');
+        s.push_str("tail");
+        let out = cap(s);
+        assert!(out.is_char_boundary(out.len()), "the cut stays on a letter boundary");
+        assert!(!out.contains('\u{FFFD}'));
+    }
+
+    #[test]
+    fn a_kdl_multiline_string_with_a_non_ascii_letter_still_dedents() {
+        let out = dedent_kdl("\n    ğ\n    son\n");
+        assert_eq!(out, "ğ\nson");
+    }
+
+    #[test]
+    fn nested_kdl_type_annotations_stop_instead_of_overflowing() {
+        let src = format!("n {}1\n", "(t)".repeat(200));
+        let md = to_markdown("kdl", &src);
+        assert!(md.starts_with("```kdl"), "too deep a type is shown as source: {md}");
+    }
+
+    #[test]
+    fn an_email_in_centrmark_keeps_its_at_sign() {
+        let md = to_markdown("cmk", "Write to me@example.com\n");
+        assert!(md.contains("me@example.com"), "{md}");
     }
 
     #[test]
