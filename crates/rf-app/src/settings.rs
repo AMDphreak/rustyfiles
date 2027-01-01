@@ -387,6 +387,15 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) {
     if s.hyperdrive_enabled != old.hyperdrive_enabled && !crate::background::side_process() && !crate::background::one_shot() {
         crate::hyperdrive::apply(s.hyperdrive_enabled, cx);
     }
+    #[cfg(windows)]
+    if s.explorer_format_preview != old.explorer_format_preview && std::env::var_os("RUSTYFILES_CONFIG_DIR").is_none() {
+        let on = s.explorer_format_preview;
+        std::thread::spawn(move || {
+            if let Err(e) = crate::set_explorer_format_preview(on) {
+                log::warn!("explorer preview: {e:#}");
+            }
+        });
+    }
     s.apply_side_effects();
     // GPUI's own animations (the message windows) ask GPUI, not `animations()`, and it was told only when a tab was opened: until then
     // a change of Settings > Animations did nothing to them.
