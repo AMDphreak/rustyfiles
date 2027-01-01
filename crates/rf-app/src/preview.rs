@@ -486,6 +486,10 @@ fn is_markdown(e: &Entry) -> bool {
     matches!(&*e.ext, "md" | "markdown" | "mdx")
 }
 
+fn is_structured(e: &Entry) -> bool {
+    crate::look::structured::is_ext(&e.ext)
+}
+
 fn preview_properties(path: &Path) -> Vec<(&'static str, String)> {
     let mut props = rf_win::props::media_props(path);
     #[cfg(windows)]
@@ -809,7 +813,7 @@ fn is_sheet(e: &Entry) -> bool {
 fn is_text_like(e: &Entry) -> bool {
     // code and text by their kind, and every other type DirectLook knows as text (a `.conf`, a `.diff`, a `.csproj`): those showed
     // an icon here and their text there
-    if matches!(icons::category(e), Category::Code | Category::Text) || is_table(e) || crate::look::viewers::text::EXTENSIONS.contains(&&*e.ext) {
+    if matches!(icons::category(e), Category::Code | Category::Text) || is_table(e) || is_structured(e) || crate::look::viewers::text::EXTENSIONS.contains(&&*e.ext) {
         return true;
     }
     let lower = e.name.to_ascii_lowercase();
@@ -2399,6 +2403,8 @@ impl Preview {
                 let path = path.clone();
                 let p2 = path.clone();
                 let md = is_markdown(e);
+                let structured = is_structured(e);
+                let ext = e.ext.to_string();
                 let read = cx.background_spawn(async move {
                     // inside an archive: the extracted copy (small members only)
                     let real = if p2.exists() { Some(p2.clone()) } else { crate::archive_view::real_copy(&p2) };
@@ -2407,6 +2413,9 @@ impl Preview {
                     real.and_then(|r| read_text_head(&r)).map(|t| {
                         if md {
                             (PreviewText::Markdown(crate::look::viewers::markdown::parse(&t)), None)
+                        } else if structured {
+                            let md = crate::look::structured::to_markdown(&ext, &t);
+                            (PreviewText::Markdown(crate::look::viewers::markdown::parse(&md)), None)
                         } else {
                             let t = rf_core::textload::break_long_lines(t, TEXT_LINE_LIMIT);
                             let spans = crate::look::viewers::text::syntax_highlight(&p2, &t, dark);
