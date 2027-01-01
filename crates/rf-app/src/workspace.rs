@@ -3809,6 +3809,11 @@ impl Workspace {
                         this.rail_peek_closing = false;
                     }
                 }
+                if rail_stays_narrow(this.sidebar_rail, s.sidebar_rail_opens_on_hover) {
+                    this.rail_peek = [false; 2];
+                    this.rail_peek_open = false;
+                    this.rail_peek_closing = false;
+                }
                 this.sidebar_open = s.sidebar_open;
                 s.show_perf_info
             };
@@ -14421,7 +14426,7 @@ fn inactive_tab_paint(p: &Palette, style: InactiveTabStyle, black: bool, show_di
 impl Workspace {
     /// The rail stays a rail under the pointer (discussions 4126 and 5555): its icons then say their names themselves.
     fn rail_stays(&self, cx: &App) -> bool {
-        self.sidebar_rail && !cx.global::<crate::settings::Settings>().sidebar_rail_opens_on_hover
+        rail_stays_narrow(self.sidebar_rail, cx.global::<crate::settings::Settings>().sidebar_rail_opens_on_hover)
     }
 
     /// One look at the pointer on the rail (`pos`: window coordinates): the full sidebar opens once it has kept within
@@ -14455,6 +14460,14 @@ impl Workspace {
         self.rail_peek[0] = true;
         cx.notify();
     }
+}
+
+fn rail_stays_narrow(sidebar_rail: bool, opens_on_hover: bool) -> bool {
+    sidebar_rail && !opens_on_hover
+}
+
+fn rail_peek_wanted(show_sidebar: bool, sidebar_rail: bool, opens_on_hover: bool, rail_peek: [bool; 2]) -> bool {
+    show_sidebar && sidebar_rail && opens_on_hover && (rail_peek[0] || rail_peek[1])
 }
 
 /// The time of the floating sidebar's way out of the rail, or back in.
@@ -16317,7 +16330,12 @@ impl Render for Workspace {
         self.assign_settings_lens(plan.settings_owner, cx);
         // The full sidebar over the content, while the pointer is on the rail or on it. It comes out of the rail on a SPRING and goes
         // back in quickly: until then it was there, or not, from one frame to the next.
-        let peek_wanted = show_sidebar && self.sidebar_rail && (self.rail_peek[0] || self.rail_peek[1]);
+        let peek_wanted = rail_peek_wanted(
+            show_sidebar,
+            self.sidebar_rail,
+            cx.global::<crate::settings::Settings>().sidebar_rail_opens_on_hover,
+            self.rail_peek,
+        );
         if peek_wanted != self.rail_peek_open {
             self.rail_peek_open = peek_wanted;
             if peek_wanted {
@@ -18514,6 +18532,25 @@ mod sidebar_width_tests {
         // hidden, or a compact window, which has none
         assert!(!sidebar_rail_can_change(false, false, true, 1000., 0.));
         assert!(!sidebar_rail_can_change(true, true, true, 1000., 0.));
+    }
+
+    #[test]
+    fn narrow_sidebar_stays_collapsed_and_suppresses_peek_when_hover_is_disabled() {
+        use super::{rail_peek_wanted, rail_stays_narrow};
+        assert!(!rail_stays_narrow(false, true));
+        assert!(!rail_stays_narrow(false, false));
+        assert!(!rail_stays_narrow(true, true));
+        assert!(rail_stays_narrow(true, false));
+
+        // Turning hover expansion off must block peek even if a stale hover flag was left set.
+        assert!(!rail_peek_wanted(true, true, false, [true, false]));
+        assert!(!rail_peek_wanted(true, true, false, [false, true]));
+        // Hover expansion opens peek only while the sidebar is visible and collapsed to the rail.
+        assert!(rail_peek_wanted(true, true, true, [true, false]));
+        assert!(rail_peek_wanted(true, true, true, [false, true]));
+        assert!(!rail_peek_wanted(true, true, true, [false, false]));
+        assert!(!rail_peek_wanted(false, true, true, [true, false]));
+        assert!(!rail_peek_wanted(true, false, true, [true, false]));
     }
 
     #[test]
